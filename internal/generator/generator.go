@@ -86,13 +86,83 @@ func GenerateRow(faker *gofakeit.Faker, columns []schema.Column) (map[string]str
 	row := make(map[string]string)
 
 	for _, col := range columns {
-		value, err := Generate(faker, col.Generator)
-		if err != nil {
-			return nil, err
+		var value string
+		var err error
+		if spec, ok := strings.CutPrefix(col.Generator, "calc:"); ok {
+			value, err = generateCalc(row, spec)
+			if err != nil {
+				return nil, fmt.Errorf("column %q: %w", col.Name, err)
+			}
+		} else {
+			value, err = Generate(faker, col.Generator)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		row[col.Name] = value
 	}
 
 	return row, nil
+}
+
+// generateCalc computes one binary arithmetic operation between two numeric
+// columns already generated in the same row, e.g. "quantity*price". Operands
+// must be plain column names that appear earlier in the column list. It is
+// intentionally limited to a single + - * / operation, not an expression language.
+func generateCalc(row map[string]string, spec string) (string, error) {
+	opIdx := -1
+	var op byte
+	for i := 0; i < len(spec); i++ {
+		c := spec[i]
+		if c == '*' || c == '+' || c == '-' || c == '/' {
+			opIdx = i
+			op = c
+			break
+		}
+	}
+	if opIdx <= 0 || opIdx == len(spec)-1 {
+		return "", fmt.Errorf("calc: expected <column><op><column> with op in * + - /, got %q", spec)
+	}
+
+	leftName := strings.TrimSpace(spec[:opIdx])
+	rightName := strings.TrimSpace(spec[opIdx+1:])
+
+	leftVal, ok := row[leftName]
+	if !ok {
+		return "", fmt.Errorf("calc: column %q not generated yet (it must appear before this column)", leftName)
+	}
+	rightVal, ok := row[rightName]
+	if !ok {
+		return "", fmt.Errorf("calc: column %q not generated yet (it must appear before this column)", rightName)
+	}
+
+	left, err := strconv.ParseFloat(leftVal, 64)
+	if err != nil {
+		return "", fmt.Errorf("calc: column %q value %q is not numeric", leftName, leftVal)
+	}
+	right, err := strconv.ParseFloat(rightVal, 64)
+	if err != nil {
+		return "", fmt.Errorf("calc: column %q value %q is not numeric", rightName, rightVal)
+	}
+
+	var result float64
+	switch op {
+	case '*':
+		result = left * right
+	case '+':
+		result = left + right
+	case '-':
+		result = left - right
+	case '/':
+		if right == 0 {
+			return "", fmt.Errorf("calc: division by zero (column %q)", rightName)
+		}
+		result = left / right
+	}
+
+	s := strconv.FormatFloat(result, 'f', 6, 64)
+	s = strings.TrimRight(s, "0")
+	s = strings.TrimRight(s, ".")
+	return s, nil
 }

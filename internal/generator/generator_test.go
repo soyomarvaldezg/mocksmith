@@ -1,6 +1,8 @@
 package generator
 
 import (
+	"math"
+	"strconv"
 	"testing"
 
 	"github.com/brianvoe/gofakeit/v7"
@@ -221,5 +223,90 @@ func TestGenerateWeightedWithRow(t *testing.T) {
 	}
 	if row["status"] != "active" && row["status"] != "inactive" {
 		t.Errorf("unexpected weighted value: %q", row["status"])
+	}
+}
+
+func TestGenerateCalc(t *testing.T) {
+	row := map[string]string{
+		"quantity": "8",
+		"price":    "78.93",
+		"zero":     "0",
+		"label":    "abc",
+	}
+
+	tests := []struct {
+		name    string
+		spec    string
+		want    string
+		wantErr bool
+	}{
+		{"multiply", "quantity*price", "631.44", false},
+		{"add", "quantity+price", "86.93", false},
+		{"subtract", "price-quantity", "70.93", false},
+		{"divide", "price/quantity", "9.86625", false},
+		{"missing column", "quantity*nope", "", true},
+		{"non-numeric operand", "quantity*label", "", true},
+		{"divide by zero", "price/zero", "", true},
+		{"no operator", "quantityprice", "", true},
+		{"empty right operand", "quantity*", "", true},
+		{"empty left operand", "*price", "", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := generateCalc(row, tt.spec)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("generateCalc(%q) error = %v, wantErr %v", tt.spec, err, tt.wantErr)
+			}
+			if !tt.wantErr && got != tt.want {
+				t.Errorf("generateCalc(%q) = %q, want %q", tt.spec, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGenerateRowCalcRelationship(t *testing.T) {
+	faker := gofakeit.New(42)
+
+	columns := []schema.Column{
+		{Name: "quantity", Generator: "number:1,10"},
+		{Name: "price", Generator: "price"},
+		{Name: "total", Generator: "calc:quantity*price"},
+	}
+
+	row, err := GenerateRow(faker, columns)
+	if err != nil {
+		t.Fatalf("GenerateRow with calc: %v", err)
+	}
+
+	q, err := strconv.ParseFloat(row["quantity"], 64)
+	if err != nil {
+		t.Fatalf("quantity not numeric: %q", row["quantity"])
+	}
+	p, err := strconv.ParseFloat(row["price"], 64)
+	if err != nil {
+		t.Fatalf("price not numeric: %q", row["price"])
+	}
+	total, err := strconv.ParseFloat(row["total"], 64)
+	if err != nil {
+		t.Fatalf("total not numeric: %q", row["total"])
+	}
+
+	if math.Abs(total-q*p) > 0.01 {
+		t.Errorf("total = %v, want quantity*price = %v", total, q*p)
+	}
+}
+
+func TestGenerateRowCalcRequiresEarlierColumns(t *testing.T) {
+	faker := gofakeit.New(42)
+
+	columns := []schema.Column{
+		{Name: "total", Generator: "calc:quantity*price"},
+		{Name: "quantity", Generator: "number:1,10"},
+		{Name: "price", Generator: "price"},
+	}
+
+	if _, err := GenerateRow(faker, columns); err == nil {
+		t.Fatal("expected error when calc references a column generated later")
 	}
 }

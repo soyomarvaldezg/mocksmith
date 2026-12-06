@@ -263,7 +263,15 @@ func TestTemplateEcommerce(t *testing.T) {
 		t.Fatalf("template ecommerce: %v", err)
 	}
 
-	for _, f := range []string{"customers.sql", "products.sql", "orders.sql", "orders_csv.csv"} {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 3 {
+		t.Errorf("expected 3 output files, got %d", len(entries))
+	}
+
+	for _, f := range []string{"customers.sql", "products.sql", "orders.sql"} {
 		content := readFile(t, dir+"/"+f)
 		if len(content) == 0 {
 			t.Errorf("empty file: %s", f)

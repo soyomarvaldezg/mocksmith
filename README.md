@@ -86,6 +86,18 @@ Use it for categorical values as well: `weighted:red:1,green:1,blue:1` picks
 uniformly. Weights are relative — `A:70,B:30` is the same distribution as
 `A:7,B:3`. Zero-weighted items are silently excluded.
 
+### Derived columns (intra-row arithmetic)
+
+Compute a column from two numeric columns in the same row with `calc:` — one
+`+ - * /` operation, so totals reconcile instead of being random noise:
+
+```bash
+mocksmith sql orders 100 quantity=number:1,10 price=price total=calc:quantity*price --seed 42
+```
+
+The operand columns must appear **before** the derived column. `calc:` is a single
+operation, not an expression language, and it cannot reference another table.
+
 ### Foreign key references
 ```bash
 # Generate parent
@@ -145,7 +157,7 @@ mocksmith template iot -o ./data/
 
 | Template | Tables | Files | What it generates |
 |---|---|---|---|
-| `ecommerce` | customers, products, orders | 4 files (SQL + CSV) | Customers with addresses, products with prices, orders with FKs |
+| `ecommerce` | customers, products, orders | 3 files (SQL) | Customers with addresses, products with prices, orders with FKs |
 | `weblogs` | access_logs, api_errors | 2 files (CSV + JSONL) | IPs, user agents, HTTP methods, status codes, response times |
 | `iot` | devices, sensor_readings, alerts | 3 files (SQL + CSV + JSONL) | Device metadata, time-series readings, alert events with FKs |
 
@@ -336,6 +348,7 @@ bio=sentence:30                  →  "State assumptions behind the eye."
 age=number:18,80                 →  "47"
 sku=regex:[A-Z]{3}-[0-9]{4}     →  "QJQ-5922"
 status=weighted:pending:5,shipped:3,delivered:2  →  "shipped"
+total=calc:quantity*price        →  "631.44"  (quantity=8, price=78.93)
 product=productname              →  "Smoke Detector Auto-Adjusting Aura"
 agent=useragent                  →  "Mozilla/5.0 (Windows 95; ...)"
 street=street                    →  "36913 Prairieside"
@@ -352,8 +365,9 @@ date=date                        →  "2004-06-03T01:38:55Z"
 **Data engineering pipelines**
 ```bash
 mocksmith template ecommerce -o ./input_data/
-# For columnar/Parquet: convert CSV via DuckDB
-duckdb -c "COPY (SELECT * FROM read_csv_auto('input_data/orders_csv.csv')) TO 'input_data/orders.parquet'"
+# For columnar/Parquet: generate a CSV and convert it via DuckDB
+mocksmith csv orders 50000 id=uuid amount=price --seed 42 -o ./input_data/orders.csv
+duckdb -c "COPY (SELECT * FROM read_csv_auto('input_data/orders.csv')) TO 'input_data/orders.parquet'"
 # Your pipeline reads ./input_data/ and runs ETL (Spark, dbt, Airflow, etc.)
 ```
 
@@ -392,6 +406,28 @@ mocksmith sql users 1000 id=uuid name=firstname --null 0.3 --corrupt 0.1 --outli
 - **Nested JSON** — proper MongoDB-style documents
 - **Templates** — one command for entire datasets
 - **Single static binary** — ~9MB, no Python, no Node, no CGo, no Docker
+
+### Why not just ask an AI?
+
+An LLM can write fake rows, but it produces a *sample*, not a *reproducible
+source*. Mocksmith is built for the cases where that difference matters:
+
+- **The seed is an oracle.** Same `--seed` = byte-identical output, so a test can
+  regenerate the data and recompute the expected result instead of trusting a
+  snapshot. An LLM gives a different answer every call, and a model update
+  changes your fixture forever.
+- **Volume and cost.** ~1M rows in about a second, constant memory, zero tokens,
+  offline. An LLM pays per token and truncates long outputs.
+- **Defects you can assert against.** `--null 0.05 --corrupt 0.02` are exact,
+  repeatable rates — ground truth for quality gates. "Some bad data" from a
+  prompt is neither quantifiable nor repeatable.
+
+Where an LLM wins: narrative and cross-table meaning — a support ticket that reads
+like a real story, an order dated after the customer's signup, a product name that
+matches its category. Intra-row arithmetic (`total = calc:quantity*price`) is
+handled by Mocksmith itself. Use the AI to *design the recipe* (the template,
+generators, weights, defect rates) and Mocksmith to *execute it* deterministically
+at scale.
 
 ## Why Go?
 
@@ -445,6 +481,15 @@ brew install duckdb
 mocksmith csv 1000000 id=uuid name=firstname -o data.csv
 duckdb -c "COPY (SELECT * FROM read_csv_auto('data.csv')) TO 'data.parquet'"
 ```
+
+### Semantic realism
+
+Mocksmith can compute one column from others in the same row
+(`total=calc:quantity*price`), but it does not enforce narrative or cross-table
+meaning — an order dated after the customer's signup, a product name that matches
+its category, a story that reads real. That kind of semantic coherence is an LLM's
+job, not a row generator's. Mocksmith is the deterministic execution layer; see
+[Why not just ask an AI?](#why-not-just-ask-an-ai).
 
 ## Inspired by
 

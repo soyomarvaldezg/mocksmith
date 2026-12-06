@@ -22,7 +22,7 @@ tables:
       - name: user_agent
         generator: useragent
       - name: referer
-        generator: "randomstring:https://google.com,https://twitter.com,https://github.com,-"
+        generator: "weighted:https://google.com:1,https://twitter.com:1,https://github.com:1,-:1"
       - name: response_time_ms
         generator: "number:5,2000"
 
@@ -37,7 +37,7 @@ tables:
       - name: endpoint
         generator: "regex:/api/v[1-2]/(users|products|orders|auth)/[a-z]{5,10}"
       - name: status_code
-        generator: "randomstring:400,401,403,404,409,422,500"
+        generator: "weighted:400:1,401:1,403:1,404:1,409:1,422:1,500:1"
       - name: message
         generator: sentence:8
       - name: user_ip
