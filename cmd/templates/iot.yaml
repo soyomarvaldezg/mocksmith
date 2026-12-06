@@ -12,7 +12,7 @@ tables:
       - name: device_name
         generator: "regex:SENSOR-[A-Z]{2}-[0-9]{3}"
       - name: device_type
-        generator: "randomstring:temperature,humidity,pressure,motion,light,gps,accelerometer"
+        generator: "weighted:temperature:1,humidity:1,pressure:1,motion:1,light:1,gps:1,accelerometer:1"
       - name: location
         generator: city
       - name: installed_at
@@ -31,7 +31,7 @@ tables:
       - name: value
         generator: "float64:-20,120"
       - name: unit
-        generator: "randomstring:°C,%,hPa,m/s,lux,lat;lon,g"
+        generator: "weighted:°C:1,%:1,hPa:1,m/s:1,lux:1,lat;lon:1,g:1"
       - name: battery_level
         generator: "number:0,100"
       - name: signal_strength
@@ -46,7 +46,7 @@ tables:
       - name: device_id
         generator: "ref:devices.sql.id"
       - name: severity
-        generator: "randomstring:critical,warning,info"
+        generator: "weighted:critical:1,warning:1,info:1"
       - name: message
         generator: sentence:10
       - name: triggered_at

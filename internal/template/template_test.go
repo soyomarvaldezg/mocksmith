@@ -175,3 +175,51 @@ tables:
 		}
 	}
 }
+
+func TestGenerateRejectsUnknownOverride(t *testing.T) {
+	dir := t.TempDir()
+
+	yaml := []byte(`
+name: test_unknown_override
+seed: 42
+tables:
+  - name: users
+    rows: 5
+    format: csv
+    columns:
+      - name: id
+        generator: uuid
+  - name: orders
+    rows: 5
+    format: csv
+    columns:
+      - name: id
+        generator: uuid
+`)
+
+	tmpl, err := ParseData(yaml)
+	if err != nil {
+		t.Fatalf("ParseData: %v", err)
+	}
+
+	err = tmpl.Generate(GenerateOptions{
+		OutputDir: dir,
+		Overrides: map[string]int{"order": 10},
+	})
+	if err == nil {
+		t.Fatal("expected error for unknown table in overrides")
+	}
+
+	want := `unknown table "order" in --rows (valid tables: users, orders)`
+	if err.Error() != want {
+		t.Errorf("error = %q, want %q", err.Error(), want)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected no files written on invalid overrides, got %d", len(entries))
+	}
+}

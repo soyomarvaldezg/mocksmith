@@ -1,8 +1,8 @@
 # Build output
 build/
 dist/
-mocksmith
-mocksmith.exe
+/mocksmith
+/mocksmith.exe
 
 # Nix
 result

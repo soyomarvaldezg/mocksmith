@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -55,6 +56,10 @@ type GenerateOptions struct {
 }
 
 func (tmpl *Template) Generate(opts GenerateOptions) error {
+	if err := tmpl.checkOverrides(opts.Overrides); err != nil {
+		return err
+	}
+
 	seed := uint64(tmpl.Seed)
 	faker := gofakeit.New(seed)
 
@@ -120,6 +125,41 @@ func (tmpl *Template) Generate(opts GenerateOptions) error {
 	}
 
 	return nil
+}
+
+// checkOverrides rejects --rows entries that name a table the template does
+// not define, so a typo fails loudly instead of silently keeping the default
+// row count.
+func (tmpl *Template) checkOverrides(overrides map[string]int) error {
+	if len(overrides) == 0 {
+		return nil
+	}
+
+	valid := make([]string, 0, len(tmpl.Tables))
+	known := make(map[string]struct{}, len(tmpl.Tables))
+	for _, table := range tmpl.Tables {
+		valid = append(valid, table.Name)
+		known[table.Name] = struct{}{}
+	}
+
+	unknown := make([]string, 0, len(overrides))
+	for name := range overrides {
+		if _, ok := known[name]; !ok {
+			unknown = append(unknown, strconv.Quote(name))
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	sort.Strings(unknown)
+
+	noun := "table"
+	if len(unknown) > 1 {
+		noun = "tables"
+	}
+
+	return fmt.Errorf("unknown %s %s in --rows (valid tables: %s)",
+		noun, strings.Join(unknown, ", "), strings.Join(valid, ", "))
 }
 
 func formatExt(format string) string {

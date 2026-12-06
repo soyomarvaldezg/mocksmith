@@ -51,28 +51,11 @@ tables:
         generator: "ref:products.sql.id"
       - name: quantity
         generator: "number:1,10"
-      - name: total
+      - name: price
         generator: price
-      - name: status
-        generator: "randomstring:placed,shipped,delivered,cancelled,returned"
-      - name: created_at
-        generator: date
-
-  - name: orders_csv
-    rows: 500
-    format: csv
-    columns:
-      - name: id
-        generator: uuid
-      - name: customer_id
-        generator: "ref:customers.sql.id"
-      - name: product_id
-        generator: "ref:products.sql.id"
-      - name: quantity
-        generator: "number:1,10"
       - name: total
-        generator: price
+        generator: "calc:quantity*price"
       - name: status
-        generator: "randomstring:placed,shipped,delivered,cancelled,returned"
+        generator: "weighted:placed:1,shipped:1,delivered:1,cancelled:1,returned:1"
       - name: created_at
         generator: date

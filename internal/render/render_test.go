@@ -5,6 +5,8 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"io"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -642,5 +644,52 @@ func TestBuildNestedIgnoresEmptyPath(t *testing.T) {
 	doc := buildNested(columns, []RowValue{{Value: "x"}}, gofakeit.New(1))
 	if len(doc) != 0 {
 		t.Errorf("expected empty document, got %v", doc)
+	}
+}
+
+func TestSQLCalcTotalCoherent(t *testing.T) {
+	faker := gofakeit.New(42)
+	var buf bytes.Buffer
+
+	columns := []schema.Column{
+		{Name: "quantity", Generator: "number:1,10"},
+		{Name: "price", Generator: "price"},
+		{Name: "total", Generator: "calc:quantity*price"},
+	}
+
+	if err := SQL(faker, &buf, "orders", 25, columns, 0, 0, 0, 0); err != nil {
+		t.Fatalf("SQL with calc: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	for _, line := range lines[1:] {
+		line = strings.TrimSpace(line)
+		line = strings.TrimPrefix(line, "(")
+		line = strings.TrimSuffix(line, "),")
+		line = strings.TrimSuffix(line, ");")
+
+		fields := strings.Split(line, ",")
+		if len(fields) != 3 {
+			t.Fatalf("expected 3 fields, got %d in %q", len(fields), line)
+		}
+		if strings.HasPrefix(fields[2], "'") {
+			t.Errorf("total should be unquoted numeric, got %s", fields[2])
+		}
+
+		q, err := strconv.ParseFloat(fields[0], 64)
+		if err != nil {
+			t.Fatalf("quantity not numeric: %q", fields[0])
+		}
+		p, err := strconv.ParseFloat(fields[1], 64)
+		if err != nil {
+			t.Fatalf("price not numeric: %q", fields[1])
+		}
+		total, err := strconv.ParseFloat(fields[2], 64)
+		if err != nil {
+			t.Fatalf("total not numeric: %q", fields[2])
+		}
+		if math.Abs(total-q*p) > 0.01 {
+			t.Errorf("total = %v, want quantity*price = %v", total, q*p)
+		}
 	}
 }
