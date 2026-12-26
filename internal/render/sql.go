@@ -3,6 +3,7 @@ package render
 import (
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
@@ -44,17 +45,56 @@ func ParseSQLDialect(value string) (SQLDialect, error) {
 }
 
 func RenderRows(faker *gofakeit.Faker, w io.Writer, rows int, columns []schema.Column, opts RowOptions, rowFn func(w io.Writer, i int, values []RowValue) error) error {
+	// Precompute dependency metadata once for the whole run. Calc/copy specs
+	// are parsed per column list, not per row, and dependency indexes let the
+	// degradation pass propagate NULLs without allocating maps on every row.
+	derived := make([]bool, len(columns))
+	depIdx := make([][]int, len(columns))
+	colIndex := make(map[string]int, len(columns))
+	for j, col := range columns {
+		colIndex[col.Name] = j
+	}
+	for j, col := range columns {
+		deps, isDerived, err := generator.DerivedDependencies(col.Generator)
+		if err != nil {
+			return fmt.Errorf("column %q: %w", col.Name, err)
+		}
+		derived[j] = isDerived
+		for _, dep := range deps {
+			idx, ok := colIndex[dep]
+			if !ok || idx >= j {
+				return fmt.Errorf("column %q: derived generator references %q before it is generated (it must appear before this column)", col.Name, dep)
+			}
+			depIdx[j] = append(depIdx[j], idx)
+		}
+	}
+
 	cacheCapacity := 0
 	if opts.DuplicateRate > 0 && rows > 0 {
 		cacheCapacity = min(rows, maxDuplicateCache)
 	}
 	rowCache := make([]map[string]string, 0, cacheCapacity)
 
+	// Degradation mutates row maps in place so dependent columns see degraded
+	// sources. Cache pristine rows only when a degradation pass can mutate them;
+	// otherwise the map is read-only and can be shared safely.
+	hasDegradation := opts.NullRate > 0 || opts.CorruptRate > 0 || opts.OutlierRate > 0
+	// Reused per-row bookkeeping: which columns became NULL or changed during
+	// degradation, so derived columns can propagate NULL and recompute from
+	// degraded inputs without allocating maps on million-row runs.
+	nulls := make([]bool, len(columns))
+	changed := make([]bool, len(columns))
+
 	for i := range rows {
 		var row map[string]string
 
 		if len(rowCache) > 0 && faker.Float64() < opts.DuplicateRate {
-			row = rowCache[faker.IntN(len(rowCache))]
+			cached := rowCache[faker.IntN(len(rowCache))]
+			if hasDegradation {
+				row = maps.Clone(cached)
+			} else {
+				row = cached
+			}
 		} else {
 			var err error
 			row, err = generator.GenerateRow(faker, columns)
@@ -62,25 +102,49 @@ func RenderRows(faker *gofakeit.Faker, w io.Writer, rows int, columns []schema.C
 				return err
 			}
 			if opts.DuplicateRate > 0 && len(rowCache) < maxDuplicateCache {
-				rowCache = append(rowCache, row)
+				if hasDegradation {
+					rowCache = append(rowCache, maps.Clone(row))
+				} else {
+					rowCache = append(rowCache, row)
+				}
 			}
 		}
 
+		clear(nulls)
+		clear(changed)
+
 		values := make([]RowValue, 0, len(columns))
-		for _, col := range columns {
+		for j, col := range columns {
+			if derived[j] {
+				rv, propagatedNull := deriveRowValue(row, col, j, depIdx[j], nulls, changed)
+				if propagatedNull {
+					nulls[j] = true
+					changed[j] = true
+				}
+				values = append(values, rv)
+				continue
+			}
+
 			rv := RowValue{Value: row[col.Name]}
 
 			if faker.Float64() < opts.NullRate {
 				rv.IsNull = true
 				rv.Value = ""
+				nulls[j] = true
+				changed[j] = true
+				row[col.Name] = ""
 				values = append(values, rv)
 				continue
 			}
 
 			if faker.Float64() < opts.OutlierRate {
 				rv.Value = generateOutlier(faker)
+				changed[j] = true
+				row[col.Name] = rv.Value
 			} else if faker.Float64() < opts.CorruptRate {
 				rv.Value = corrupt(faker, rv.Value)
+				changed[j] = true
+				row[col.Name] = rv.Value
 			}
 			values = append(values, rv)
 		}
@@ -91,6 +155,39 @@ func RenderRows(faker *gofakeit.Faker, w io.Writer, rows int, columns []schema.C
 	}
 
 	return nil
+}
+
+// deriveRowValue resolves a calc:/copy: column from the row's current
+// (possibly degraded) source values. It reports propagatedNull when a source
+// is NULL or when degradation left a source unusable (for example, corrupt
+// text in a numeric operand). Derived columns are not rolled independently:
+// they follow their sources so relations like total = quantity * price and
+// copied 1:1 references never keep stale pre-degradation values.
+func deriveRowValue(row map[string]string, col schema.Column, j int, deps []int, nulls, changed []bool) (rv RowValue, propagatedNull bool) {
+	depChanged := false
+	for _, di := range deps {
+		if nulls[di] {
+			return RowValue{IsNull: true}, true
+		}
+		if changed[di] {
+			depChanged = true
+		}
+	}
+
+	if depChanged {
+		val, err := generator.EvaluateDerived(row, col.Generator)
+		if err != nil {
+			return RowValue{IsNull: true}, true
+		}
+		if val != row[col.Name] {
+			row[col.Name] = val
+			// Only propagate the change when the recomputed value differs, so
+			// chained derived columns skip unnecessary recomputation.
+			changed[j] = true
+		}
+	}
+
+	return RowValue{Value: row[col.Name]}, false
 }
 
 func SQL(faker *gofakeit.Faker, w io.Writer, table string, rows int, columns []schema.Column, duplicateRate float64, nullRate float64, corruptRate float64, outlierRate float64) error {
