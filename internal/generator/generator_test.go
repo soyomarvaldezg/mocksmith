@@ -2,8 +2,10 @@ package generator
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/brianvoe/gofakeit/v7"
 	"github.com/soyomarvaldezg/mocksmith/internal/schema"
@@ -244,9 +246,25 @@ func TestGenerateCalc(t *testing.T) {
 		{"add", "quantity+price", "86.93", false},
 		{"subtract", "price-quantity", "70.93", false},
 		{"divide", "price/quantity", "9.86625", false},
+		{"decimal constant multiply", "price*0.15", "11.8395", false},
+		{"percent literal multiply", "price*15%", "11.8395", false},
+		{"decimal constant add", "quantity+2", "10", false},
+		{"decimal constant subtract", "price-10.5", "68.43", false},
+		{"decimal constant divide", "price/2", "39.465", false},
+		{"constant on left", "2*quantity", "16", false},
+		{"negative constant", "price--10.5", "89.43", false},
+		{"round two decimals", "round(price*0.15,2)", "11.84", false},
+		{"round zero decimals", "round(price/quantity,0)", "10", false},
+		{"round division", "round(price/quantity,2)", "9.87", false},
 		{"missing column", "quantity*nope", "", true},
 		{"non-numeric operand", "quantity*label", "", true},
 		{"divide by zero", "price/zero", "", true},
+		{"divide by literal zero", "price/0", "", true},
+		{"invalid percentage", "price*abc%", "", true},
+		{"round missing precision", "round(price*0.15)", "", true},
+		{"round non-integer precision", "round(price*0.15,two)", "", true},
+		{"round precision out of range", "round(price*0.15,7)", "", true},
+		{"round missing close paren", "round(price*0.15,2", "", true},
 		{"no operator", "quantityprice", "", true},
 		{"empty right operand", "quantity*", "", true},
 		{"empty left operand", "*price", "", true},
@@ -308,5 +326,221 @@ func TestGenerateRowCalcRequiresEarlierColumns(t *testing.T) {
 
 	if _, err := GenerateRow(faker, columns); err == nil {
 		t.Fatal("expected error when calc references a column generated later")
+	}
+}
+
+func TestGenerateRowCopy(t *testing.T) {
+	faker := gofakeit.New(42)
+
+	columns := []schema.Column{
+		{Name: "order_id", Generator: "uuid"},
+		{Name: "payment_order_id", Generator: "copy:order_id"},
+	}
+
+	row, err := GenerateRow(faker, columns)
+	if err != nil {
+		t.Fatalf("GenerateRow with copy: %v", err)
+	}
+	if row["payment_order_id"] != row["order_id"] {
+		t.Errorf("payment_order_id = %q, want order_id %q", row["payment_order_id"], row["order_id"])
+	}
+}
+
+func TestGenerateRowCopyRequiresEarlierColumn(t *testing.T) {
+	faker := gofakeit.New(42)
+
+	columns := []schema.Column{
+		{Name: "payment_order_id", Generator: "copy:order_id"},
+		{Name: "order_id", Generator: "uuid"},
+	}
+
+	if _, err := GenerateRow(faker, columns); err == nil {
+		t.Fatal("expected error when copy references a column generated later")
+	}
+}
+
+func TestGenerateRowCopyEmptyTarget(t *testing.T) {
+	faker := gofakeit.New(42)
+
+	columns := []schema.Column{
+		{Name: "payment_order_id", Generator: "copy:"},
+	}
+
+	if _, err := GenerateRow(faker, columns); err == nil {
+		t.Fatal("expected error when copy has no column name")
+	}
+}
+
+func TestDerivedDependencies(t *testing.T) {
+	tests := []struct {
+		name        string
+		gen         string
+		wantDeps    []string
+		wantDerived bool
+		wantErr     bool
+	}{
+		{"raw generator", "uuid", nil, false, false},
+		{"calc columns", "calc:quantity*price", []string{"quantity", "price"}, true, false},
+		{"calc constant", "calc:price*0.15", []string{"price"}, true, false},
+		{"calc round", "calc:round(quantity*price,2)", []string{"quantity", "price"}, true, false},
+		{"calc only constants", "calc:2*3", nil, true, false},
+		{"copy", "copy:order_id", []string{"order_id"}, true, false},
+		{"malformed calc", "calc:quantityprice", nil, true, true},
+		{"empty copy", "copy:", nil, true, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deps, derived, err := DerivedDependencies(tt.gen)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("DerivedDependencies(%q) error = %v, wantErr %v", tt.gen, err, tt.wantErr)
+			}
+			if derived != tt.wantDerived {
+				t.Errorf("DerivedDependencies(%q) derived = %v, want %v", tt.gen, derived, tt.wantDerived)
+			}
+			if !tt.wantErr && !slices.Equal(deps, tt.wantDeps) {
+				t.Errorf("DerivedDependencies(%q) deps = %v, want %v", tt.gen, deps, tt.wantDeps)
+			}
+		})
+	}
+}
+
+func TestEvaluateDerived(t *testing.T) {
+	row := map[string]string{
+		"order_id": "abc",
+		"quantity": "8",
+		"price":    "78.93",
+	}
+
+	got, err := EvaluateDerived(row, "calc:round(quantity*price,2)")
+	if err != nil {
+		t.Fatalf("EvaluateDerived calc: %v", err)
+	}
+	if got != "631.44" {
+		t.Errorf("calc result = %q, want 631.44", got)
+	}
+
+	got, err = EvaluateDerived(row, "copy:order_id")
+	if err != nil {
+		t.Fatalf("EvaluateDerived copy: %v", err)
+	}
+	if got != "abc" {
+		t.Errorf("copy result = %q, want abc", got)
+	}
+
+	if _, err := EvaluateDerived(row, "copy:missing"); err == nil {
+		t.Error("expected error for missing copy source")
+	}
+	if _, err := EvaluateDerived(row, "uuid"); err == nil {
+		t.Error("expected error for non-derived generator")
+	}
+}
+
+func TestGenerateDateRange(t *testing.T) {
+	faker := gofakeit.New(42)
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 12, 31, 0, 0, 0, 0, time.UTC)
+
+	for i := range 100 {
+		val, err := Generate(faker, "daterange:2024-01-01,2024-12-31")
+		if err != nil {
+			t.Fatalf("Generate daterange: %v", err)
+		}
+		got, err := time.Parse("2006-01-02", val)
+		if err != nil {
+			t.Fatalf("sample %d: daterange value %q is not YYYY-MM-DD: %v", i, val, err)
+		}
+		if got.Before(start) || got.After(end) {
+			t.Fatalf("sample %d: daterange value %q outside 2024-01-01..2024-12-31", i, val)
+		}
+	}
+}
+
+func TestGenerateEnumUniform(t *testing.T) {
+	faker := gofakeit.New(42)
+	allowed := map[string]bool{"pending": true, "paid": true, "shipped": true}
+	seen := map[string]bool{}
+
+	for range 300 {
+		val, err := Generate(faker, "enum:pending,paid,shipped")
+		if err != nil {
+			t.Fatalf("enum: %v", err)
+		}
+		if !allowed[val] {
+			t.Fatalf("enum returned unexpected value %q", val)
+		}
+		seen[val] = true
+	}
+
+	if len(seen) != len(allowed) {
+		t.Errorf("enum saw values %v, want all of %v", seen, allowed)
+	}
+}
+
+func TestGenerateEnumWeighted(t *testing.T) {
+	faker := gofakeit.New(42)
+
+	val, err := Generate(faker, "enum:A:100,B:0")
+	if err != nil {
+		t.Fatalf("enum weighted: %v", err)
+	}
+	if val != "A" {
+		t.Errorf("enum with 100:0 weights should always pick A, got %q", val)
+	}
+
+	counts := map[string]int{"A": 0, "B": 0, "C": 0}
+	for range 1000 {
+		val, err := Generate(faker, "enum:A:50,B:30,C:20")
+		if err != nil {
+			t.Fatalf("enum weighted: %v", err)
+		}
+		counts[val]++
+	}
+	if counts["A"] == 0 || counts["B"] == 0 || counts["C"] == 0 {
+		t.Errorf("all weighted enum values should appear, got %v", counts)
+	}
+	if counts["A"] <= counts["C"] {
+		t.Errorf("A (50%%) should dominate C (20%%), got A=%d C=%d", counts["A"], counts["C"])
+	}
+}
+
+func TestGenerateEnumSingleValue(t *testing.T) {
+	faker := gofakeit.New(42)
+
+	for _, spec := range []string{"enum:only", "enum:only:100"} {
+		val, err := Generate(faker, spec)
+		if err != nil {
+			t.Fatalf("Generate(%q): %v", spec, err)
+		}
+		if val != "only" {
+			t.Errorf("Generate(%q) = %q, want only", spec, val)
+		}
+	}
+}
+
+func TestGenerateEnumReproducible(t *testing.T) {
+	f1 := gofakeit.New(42)
+	f2 := gofakeit.New(42)
+
+	for range 10 {
+		v1, err := Generate(f1, "enum:red:1,green:2,blue:3")
+		if err != nil {
+			t.Fatalf("enum: %v", err)
+		}
+		v2, err := Generate(f2, "enum:red:1,green:2,blue:3")
+		if err != nil {
+			t.Fatalf("enum: %v", err)
+		}
+		if v1 != v2 {
+			t.Fatalf("enum not reproducible: %q vs %q", v1, v2)
+		}
+	}
+}
+
+func TestGenerateEnumErrors(t *testing.T) {
+	for _, spec := range []string{"enum:", "enum:a,,b", "enum:A:0,B:0"} {
+		if _, err := Generate(gofakeit.New(42), spec); err == nil {
+			t.Errorf("Generate(%q) expected error, got nil", spec)
+		}
 	}
 }
