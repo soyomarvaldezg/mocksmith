@@ -86,17 +86,53 @@ Use it for categorical values as well: `weighted:red:1,green:1,blue:1` picks
 uniformly. Weights are relative — `A:70,B:30` is the same distribution as
 `A:7,B:3`. Zero-weighted items are silently excluded.
 
-### Derived columns (intra-row arithmetic)
-
-Compute a column from two numeric columns in the same row with `calc:` — one
-`+ - * /` operation, so totals reconcile instead of being random noise:
+For status/enum columns, `enum:` is the explicit categorical generator. Plain
+values are uniform; `value:weight` items are weighted just like `weighted:`:
 
 ```bash
-mocksmith sql orders 100 quantity=number:1,10 price=price total=calc:quantity*price --seed 42
+mocksmith sql orders 1000 status=enum:placed,shipped,delivered
+mocksmith sql orders 1000 status=enum:placed:1,shipped:2,delivered:7
+```
+
+### Visible date ranges
+
+`daterange:` bounds dates to an explicit window instead of scattering them
+across centuries. The optional third argument sets the output format:
+
+```bash
+mocksmith sql orders 100 created_at=daterange:2024-01-01,2024-12-31 --seed 42
+mocksmith csv 100 ts="daterange:2024-01-01T00:00:00Z,2024-12-31T23:59:59Z,yyyy-MM-dd'T'HH:mm:ss'Z'"
+```
+
+Built-in templates use explicit windows so generated dates stay realistic.
+
+### Derived columns (intra-row arithmetic and copies)
+
+Compute a column from sibling columns or numeric constants with `calc:` — one
+`+ - * /` operation, so totals reconcile instead of being random noise. Operands
+may be earlier column names, numbers, or percentages; wrap the expression in
+`round(...,<decimals>)` to control money precision:
+
+```bash
+mocksmith sql orders 100 quantity=number:1,10 price=price \
+  total=calc:quantity*price commission=calc:round(total*15%,2) --seed 42
+```
+
+Use `copy:` for 1:1 intra-row references such as a payment pointing at the order
+in the same row:
+
+```bash
+mocksmith sql payments 100 order_id=uuid order_ref=copy:order_id --seed 42
 ```
 
 The operand columns must appear **before** the derived column. `calc:` is a single
-operation, not an expression language, and it cannot reference another table.
+operation, not an expression language, and it cannot reference another table;
+use `ref:` for cross-table foreign keys.
+
+When `--null`, `--outlier`, or `--corrupt` is active, derived columns are not
+degraded independently: they are recalculated from the degraded source values
+(or become `NULL` when a source is `NULL` or non-numeric), so totals and copies
+never keep stale pre-degradation values.
 
 ### Foreign key references
 ```bash
@@ -153,6 +189,12 @@ mocksmith template weblogs -o ./data/
 
 # IoT sensor data
 mocksmith template iot -o ./data/
+
+# Ride-hailing: riders, drivers, rides, payments, ratings with FKs
+mocksmith template ridehailing -o ./data/
+
+# Also write schema.sql with CREATE TABLE, primary keys, and foreign keys
+mocksmith template ridehailing --ddl -o ./data/
 ```
 
 | Template | Tables | Files | What it generates |
@@ -160,6 +202,7 @@ mocksmith template iot -o ./data/
 | `ecommerce` | customers, products, orders | 3 files (SQL) | Customers with addresses, products with prices, orders with FKs |
 | `weblogs` | access_logs, api_errors | 2 files (CSV + JSONL) | IPs, user agents, HTTP methods, status codes, response times |
 | `iot` | devices, sensor_readings, alerts | 3 files (SQL + CSV + JSONL) | Device metadata, time-series readings, alert events with FKs |
+| `ridehailing` | riders, drivers, rides, payments, ratings | 5 files (SQL) | Riders, drivers, rides with fares/commission, payments, ratings, enums and FKs |
 
 ### Type-aware SQL
 Numbers go unquoted, strings are properly escaped:
@@ -179,6 +222,27 @@ Quoting is decided per value, not per column: a value made only of digits is
 written unquoted, so `phone` or `zip` land as bare integers. If the target
 column is textual, use a generator that keeps a separator (`phoneformatted`),
 or quote/cast the value on import.
+
+### DDL generation
+
+`sql --ddl` prepends a `CREATE TABLE` statement before the INSERTs so the output
+can be loaded directly. Types are inferred best-effort from generators (and can
+be overridden with `type:` in template YAML):
+
+```bash
+mocksmith sql users 10 id=uuid name=firstname --ddl --seed 42
+mocksmith sql users 10 id=uuid name=firstname --ddl --dialect mysql --seed 42
+```
+
+With templates, `--ddl` writes a separate `schema.sql` next to the data files.
+Foreign keys are inferred from `ref:` generators, a column named `id` (or marked
+`primary_key: true`) becomes the primary key, and `--dialect mysql` switches DDL
+types to MySQL equivalents:
+
+```bash
+mocksmith template ridehailing --ddl -o ./data/
+mocksmith template ecommerce --ddl --dialect mysql -o ./data/
+```
 
 ### Streaming by default
 Rows are written one at a time through `io.Writer`. No memory accumulation — handle millions of rows.
@@ -301,7 +365,8 @@ Flags:
   --null float             Fraction of values → NULL (0.0-1.0)
   --corrupt float          Fraction of non-null values to corrupt (0.0-1.0)
   --outlier float          Fraction of non-null values → edge cases (0.0-1.0)
-  --dialect string         SQL dialect for escaping: standard or mysql (default standard)
+  --dialect string         SQL dialect for escaping/DDL types: standard or mysql (default standard)
+  --ddl                    Prepend CREATE TABLE before the INSERTs
   -o, --output string      Write to file instead of stdout
 ```
 
@@ -326,8 +391,10 @@ mocksmith template <name> [flags]
 Flags:
   -o, --output string   Output directory
   --rows string         Override row counts: table:N,table:N
+  --ddl                 Also emit schema.sql with CREATE TABLE statements
+  --dialect string      SQL dialect for escaping/DDL types: standard or mysql (default standard)
 
-Available templates: ecommerce, weblogs, iot
+Available templates: ecommerce, weblogs, iot, ridehailing
 ```
 
 ## Generators Quick Reference
@@ -348,17 +415,20 @@ bio=sentence:30                  →  "State assumptions behind the eye."
 age=number:18,80                 →  "47"
 sku=regex:[A-Z]{3}-[0-9]{4}     →  "QJQ-5922"
 status=weighted:pending:5,shipped:3,delivered:2  →  "shipped"
+status=enum:pending,paid,shipped →  "paid"  (uniform enum)
 total=calc:quantity*price        →  "631.44"  (quantity=8, price=78.93)
+commission=calc:round(total*15%,2) → "94.72"
 product=productname              →  "Smoke Detector Auto-Adjusting Aura"
 agent=useragent                  →  "Mozilla/5.0 (Windows 95; ...)"
 street=street                    →  "36913 Prairieside"
 date=date                        →  "2004-06-03T01:38:55Z"
+created_at=daterange:2024-01-01,2024-12-31 → "2024-07-19"
 ```
 
 360+ generators total. Most gofakeit functions work — see
 [gofakeit docs](https://github.com/brianvoe/gofakeit). List-style parameters
-(`randomstring:a,b,c`) are not passed through the template engine; use
-`weighted:a:1,b:1,c:1` instead.
+(`randomstring:a,b,c`) are not passed through the template engine; use `enum:`
+or `weighted:` instead.
 
 ## Real-World Use Cases
 
