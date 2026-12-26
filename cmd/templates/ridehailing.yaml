@@ -1,0 +1,169 @@
+name: ridehailing
+description: "Ride-hailing dataset: riders, drivers, rides, payments, ratings with foreign keys"
+seed: 42
+
+tables:
+  - name: riders
+    rows: 100
+    format: sql
+    columns:
+      - name: id
+        generator: uuid
+        type: uuid
+        primary_key: true
+      - name: first_name
+        generator: firstname
+        type: text
+      - name: last_name
+        generator: lastname
+        type: text
+      - name: email
+        generator: email
+        type: text
+      - name: phone
+        generator: phone
+        type: text
+      - name: city
+        generator: city
+        type: text
+      - name: country
+        generator: country
+        type: text
+      - name: signup_date
+        generator: "daterange:2023-01-01,2024-12-31"
+        type: date
+
+  - name: drivers
+    rows: 50
+    format: sql
+    columns:
+      - name: id
+        generator: uuid
+        type: uuid
+        primary_key: true
+      - name: first_name
+        generator: firstname
+        type: text
+      - name: last_name
+        generator: lastname
+        type: text
+      - name: email
+        generator: email
+        type: text
+      - name: phone
+        generator: phone
+        type: text
+      - name: city
+        generator: city
+        type: text
+      - name: vehicle_type
+        generator: "enum:sedan:5,suv:3,hatchback:2"
+        type: text
+      - name: vehicle_plate
+        generator: "regex:[A-Z]{3}-[0-9]{3}"
+        type: text
+      - name: rating
+        generator: "float64range:3.5,5"
+        type: float
+      - name: joined_at
+        generator: "daterange:2022-01-01,2024-12-31"
+        type: date
+
+  - name: rides
+    rows: 500
+    format: sql
+    columns:
+      - name: id
+        generator: uuid
+        type: uuid
+        primary_key: true
+      - name: rider_id
+        generator: "ref:riders.sql.id"
+        type: uuid
+      - name: driver_id
+        generator: "ref:drivers.sql.id"
+        type: uuid
+      - name: pickup_lat
+        generator: latitude
+        type: float
+      - name: pickup_lng
+        generator: longitude
+        type: float
+      - name: dropoff_lat
+        generator: latitude
+        type: float
+      - name: dropoff_lng
+        generator: longitude
+        type: float
+      - name: distance_km
+        generator: "float64range:1,30"
+        type: float
+      - name: duration_min
+        generator: "number:5,90"
+        type: integer
+      - name: base_fare
+        generator: price
+        type: decimal
+      - name: surge_multiplier
+        generator: "enum:1.0:6,1.2:2,1.5:1,1.8:1"
+        type: float
+      - name: amount
+        generator: "calc:round(base_fare*surge_multiplier,2)"
+        type: decimal
+      - name: commission
+        generator: "calc:round(amount*15%,2)"
+        type: decimal
+      - name: status
+        generator: "enum:requested:1,accepted:1,in_progress:1,completed:6,cancelled:1"
+        type: text
+      - name: requested_at
+        generator: "daterange:2024-01-01T00:00:00Z,2024-12-31T23:59:59Z,yyyy-MM-dd'T'HH:mm:ss'Z'"
+        type: timestamp
+
+  - name: payments
+    rows: 500
+    format: sql
+    columns:
+      - name: id
+        generator: uuid
+        type: uuid
+        primary_key: true
+      - name: ride_id
+        generator: "ref:rides.sql.id"
+        type: uuid
+      - name: method
+        generator: "enum:card:6,cash:2,wallet:2"
+        type: text
+      - name: status
+        generator: "enum:paid:8,pending:1,failed:1"
+        type: text
+      - name: paid_at
+        generator: "daterange:2024-01-01T00:00:00Z,2024-12-31T23:59:59Z,yyyy-MM-dd'T'HH:mm:ss'Z'"
+        type: timestamp
+
+  - name: ratings
+    rows: 300
+    format: sql
+    columns:
+      - name: id
+        generator: uuid
+        type: uuid
+        primary_key: true
+      - name: ride_id
+        generator: "ref:rides.sql.id"
+        type: uuid
+      - name: rider_id
+        generator: "ref:riders.sql.id"
+        type: uuid
+      - name: driver_id
+        generator: "ref:drivers.sql.id"
+        type: uuid
+      - name: score
+        generator: "enum:1:1,2:1,3:2,4:3,5:5"
+        type: integer
+      - name: comment
+        generator: "sentence:10"
+        type: text
+      - name: created_at
+        generator: "daterange:2024-01-01T00:00:00Z,2024-12-31T23:59:59Z,yyyy-MM-dd'T'HH:mm:ss'Z'"
+        type: timestamp

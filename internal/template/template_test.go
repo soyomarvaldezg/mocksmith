@@ -3,7 +3,10 @@ package template
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/soyomarvaldezg/mocksmith/internal/render"
 )
 
 func TestParseData(t *testing.T) {
@@ -221,5 +224,146 @@ tables:
 	}
 	if len(entries) != 0 {
 		t.Errorf("expected no files written on invalid overrides, got %d", len(entries))
+	}
+}
+
+func TestGenerateDDL(t *testing.T) {
+	dir := t.TempDir()
+
+	yaml := []byte(`
+name: testddl
+seed: 42
+tables:
+  - name: parents
+    rows: 2
+    format: sql
+    columns:
+      - name: id
+        generator: uuid
+        type: uuid
+        primary_key: true
+      - name: label
+        generator: word
+  - name: children
+    rows: 2
+    format: sql
+    columns:
+      - name: id
+        generator: uuid
+        type: uuid
+        primary_key: true
+      - name: parent_id
+        generator: "ref:parents.sql.id"
+        type: uuid
+  - name: logs
+    rows: 2
+    format: csv
+    columns:
+      - name: id
+        generator: uuid
+`)
+
+	tmpl, err := ParseData(yaml)
+	if err != nil {
+		t.Fatalf("ParseData: %v", err)
+	}
+	if err := tmpl.Generate(GenerateOptions{OutputDir: dir, DDL: true}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "schema.sql"))
+	if err != nil {
+		t.Fatalf("ReadFile schema.sql: %v", err)
+	}
+	schema := string(data)
+
+	for _, want := range []string{
+		"CREATE TABLE parents (",
+		"CREATE TABLE children (",
+		"PRIMARY KEY (id)",
+		"FOREIGN KEY (parent_id) REFERENCES parents(id)",
+	} {
+		if !strings.Contains(schema, want) {
+			t.Errorf("schema.sql missing %q:\n%s", want, schema)
+		}
+	}
+	if strings.Contains(schema, "CREATE TABLE logs") {
+		t.Errorf("CSV table logs should not be in SQL schema:\n%s", schema)
+	}
+
+	parentData, err := os.ReadFile(filepath.Join(dir, "parents.sql"))
+	if err != nil {
+		t.Fatalf("ReadFile parents.sql: %v", err)
+	}
+	if strings.Contains(string(parentData), "CREATE TABLE") {
+		t.Errorf("data file should stay INSERT-only when schema.sql is emitted")
+	}
+}
+
+func TestGenerateDDLMySQL(t *testing.T) {
+	dir := t.TempDir()
+
+	yaml := []byte(`
+name: testddlmysql
+seed: 42
+tables:
+  - name: items
+    rows: 2
+    format: sql
+    columns:
+      - name: id
+        generator: uuid
+        type: uuid
+        primary_key: true
+      - name: price
+        generator: price
+        type: decimal
+`)
+
+	tmpl, err := ParseData(yaml)
+	if err != nil {
+		t.Fatalf("ParseData: %v", err)
+	}
+	if err := tmpl.Generate(GenerateOptions{OutputDir: dir, DDL: true, Dialect: render.SQLMySQL}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "schema.sql"))
+	if err != nil {
+		t.Fatalf("ReadFile schema.sql: %v", err)
+	}
+	schema := string(data)
+	for _, want := range []string{"id CHAR(36)", "price DECIMAL(18,2)"} {
+		if !strings.Contains(schema, want) {
+			t.Errorf("mysql schema missing %q:\n%s", want, schema)
+		}
+	}
+}
+
+func TestGenerateDDLUnknownTypeError(t *testing.T) {
+	dir := t.TempDir()
+
+	yaml := []byte(`
+name: testddlbad
+seed: 42
+tables:
+  - name: places
+    rows: 2
+    format: sql
+    columns:
+      - name: location
+        generator: city
+        type: geography
+`)
+
+	tmpl, err := ParseData(yaml)
+	if err != nil {
+		t.Fatalf("ParseData: %v", err)
+	}
+	if err := tmpl.Generate(GenerateOptions{OutputDir: dir, DDL: true}); err == nil {
+		t.Fatal("expected error for unsupported explicit column type")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "schema.sql")); !os.IsNotExist(err) {
+		t.Errorf("schema.sql should not exist after DDL type error, stat err = %v", err)
 	}
 }

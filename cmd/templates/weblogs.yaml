@@ -10,7 +10,7 @@ tables:
       - name: ip_address
         generator: ipv4address
       - name: timestamp
-        generator: date
+        generator: "daterange:2024-01-01T00:00:00Z,2024-12-31T23:59:59Z,yyyy-MM-dd'T'HH:mm:ss'Z'"
       - name: method
         generator: httpmethod
       - name: path
@@ -33,7 +33,7 @@ tables:
       - name: error_id
         generator: uuid
       - name: timestamp
-        generator: date
+        generator: "daterange:2024-01-01T00:00:00Z,2024-12-31T23:59:59Z,yyyy-MM-dd'T'HH:mm:ss'Z'"
       - name: endpoint
         generator: "regex:/api/v[1-2]/(users|products|orders|auth)/[a-z]{5,10}"
       - name: status_code
