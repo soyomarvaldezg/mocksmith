@@ -693,3 +693,158 @@ func TestSQLCalcTotalCoherent(t *testing.T) {
 		}
 	}
 }
+
+// ---- RenderRows derived-column integrity tests ----
+
+// TestRenderRowsDerivedPropagatesNull guards against a derived column keeping
+// a value computed from pre-degradation inputs when one of its sources is
+// nulled. Under --null a derived value must be NULL whenever a source is NULL,
+// and must still reconcile when both sources are present.
+func TestRenderRowsDerivedPropagatesNull(t *testing.T) {
+	columns := []schema.Column{
+		{Name: "quantity", Generator: "number:1,10"},
+		{Name: "price", Generator: "number:10,20"},
+		{Name: "total", Generator: "calc:quantity*price"},
+	}
+
+	var rows [][]RowValue
+	err := RenderRows(gofakeit.New(42), io.Discard, 200, columns, RowOptions{NullRate: 0.4}, func(_ io.Writer, _ int, values []RowValue) error {
+		rows = append(rows, append([]RowValue(nil), values...))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RenderRows: %v", err)
+	}
+
+	sawNullSource := false
+	for i, row := range rows {
+		q, p, total := row[0], row[1], row[2]
+		if q.IsNull || p.IsNull {
+			sawNullSource = true
+			if !total.IsNull {
+				t.Fatalf("row %d: total is not NULL when a source is NULL: %+v", i, row)
+			}
+			continue
+		}
+		if total.IsNull {
+			t.Fatalf("row %d: total is NULL although both sources are present: %+v", i, row)
+		}
+
+		qn, err := strconv.ParseFloat(q.Value, 64)
+		if err != nil {
+			t.Fatalf("row %d: quantity not numeric: %q", i, q.Value)
+		}
+		pn, err := strconv.ParseFloat(p.Value, 64)
+		if err != nil {
+			t.Fatalf("row %d: price not numeric: %q", i, p.Value)
+		}
+		tn, err := strconv.ParseFloat(total.Value, 64)
+		if err != nil {
+			t.Fatalf("row %d: total not numeric: %q", i, total.Value)
+		}
+		if math.Abs(tn-qn*pn) > 0.01 {
+			t.Errorf("row %d: total = %v, want quantity*price = %v", i, tn, qn*pn)
+		}
+	}
+	if !sawNullSource {
+		t.Fatal("test did not observe a NULL source value")
+	}
+}
+
+// TestRenderRowsDerivedRecomputedAfterOutlier covers the case where a source
+// is replaced by a non-numeric outlier: the derived total must not keep the
+// stale numeric value computed before degradation, it must become NULL.
+func TestRenderRowsDerivedRecomputedAfterOutlier(t *testing.T) {
+	columns := []schema.Column{
+		{Name: "quantity", Generator: "number:1,10"},
+		{Name: "price", Generator: "number:10,20"},
+		{Name: "total", Generator: "calc:quantity*price"},
+	}
+
+	var rows [][]RowValue
+	err := RenderRows(gofakeit.New(42), io.Discard, 200, columns, RowOptions{OutlierRate: 0.4}, func(_ io.Writer, _ int, values []RowValue) error {
+		rows = append(rows, append([]RowValue(nil), values...))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RenderRows: %v", err)
+	}
+
+	sawInvalidSource := false
+	for i, row := range rows {
+		q, p, total := row[0], row[1], row[2]
+		qNumeric := !q.IsNull && isNumeric(q.Value)
+		pNumeric := !p.IsNull && isNumeric(p.Value)
+		if !qNumeric || !pNumeric {
+			sawInvalidSource = true
+			if !total.IsNull {
+				t.Fatalf("row %d: total is not NULL when a source is non-numeric: %+v", i, row)
+			}
+			continue
+		}
+		if total.IsNull {
+			t.Fatalf("row %d: total is NULL although both sources are numeric: %+v", i, row)
+		}
+
+		qn, _ := strconv.ParseFloat(q.Value, 64)
+		pn, _ := strconv.ParseFloat(p.Value, 64)
+		tn, err := strconv.ParseFloat(total.Value, 64)
+		if err != nil {
+			t.Fatalf("row %d: total not numeric: %q", i, total.Value)
+		}
+		if math.Abs(tn-qn*pn) > 0.01 {
+			t.Errorf("row %d: total = %v, want quantity*price = %v", i, tn, qn*pn)
+		}
+	}
+	if !sawInvalidSource {
+		t.Fatal("test did not observe a non-numeric source value")
+	}
+}
+
+// TestRenderRowsCopyFollowsDegradedSource checks that copy: mirrors every
+// degradation applied to its source (NULL, outlier, corrupt), keeping 1:1
+// intra-row references aligned instead of copying a stale pre-degradation
+// value or rolling independent defects on the copy.
+func TestRenderRowsCopyFollowsDegradedSource(t *testing.T) {
+	columns := []schema.Column{
+		{Name: "order_id", Generator: "number:1000,9999"},
+		{Name: "payment_order_id", Generator: "copy:order_id"},
+	}
+
+	var rows [][]RowValue
+	err := RenderRows(gofakeit.New(42), io.Discard, 300, columns, RowOptions{
+		NullRate:    0.2,
+		OutlierRate: 0.2,
+		CorruptRate: 0.2,
+	}, func(_ io.Writer, _ int, values []RowValue) error {
+		rows = append(rows, append([]RowValue(nil), values...))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RenderRows: %v", err)
+	}
+
+	sawDegraded := false
+	for i, row := range rows {
+		src, copied := row[0], row[1]
+		if src.IsNull {
+			sawDegraded = true
+			if !copied.IsNull {
+				t.Fatalf("row %d: copy is not NULL when source is NULL: %+v", i, row)
+			}
+			continue
+		}
+		if copied.IsNull {
+			t.Fatalf("row %d: copy is NULL although source is present: %+v", i, row)
+		}
+		if copied.Value != src.Value {
+			t.Fatalf("row %d: copy = %q, want source %q", i, copied.Value, src.Value)
+		}
+		if src.Value != "" {
+			sawDegraded = true
+		}
+	}
+	if !sawDegraded {
+		t.Fatal("test did not observe any degraded source value")
+	}
+}

@@ -16,7 +16,7 @@ tables:
       - name: location
         generator: city
       - name: installed_at
-        generator: date
+        generator: "daterange:2023-01-01,2024-01-01"
 
   - name: sensor_readings
     rows: 5000
@@ -27,9 +27,9 @@ tables:
       - name: device_id
         generator: "ref:devices.sql.id"
       - name: timestamp
-        generator: date
+        generator: "daterange:2024-01-01,2024-12-31"
       - name: value
-        generator: "float64:-20,120"
+        generator: "float64range:-20,120"
       - name: unit
         generator: "weighted:°C:1,%:1,hPa:1,m/s:1,lux:1,lat;lon:1,g:1"
       - name: battery_level
@@ -50,4 +50,4 @@ tables:
       - name: message
         generator: sentence:10
       - name: triggered_at
-        generator: date
+        generator: "daterange:2024-01-01,2024-12-31"

@@ -18,6 +18,7 @@ var (
 	sqlOutlierRate   float64
 	sqlDialect       string
 	sqlOutput        string
+	sqlDDL           bool
 )
 
 var sqlCmd = &cobra.Command{
@@ -50,6 +51,14 @@ var sqlCmd = &cobra.Command{
 		}
 		defer closeW()
 
+		// Emit the CREATE TABLE statement before the INSERT stream so the same
+		// output file can be loaded directly into a database.
+		if sqlDDL {
+			if err := render.DDL(w, table, columns, dialect); err != nil {
+				return err
+			}
+		}
+
 		return render.SQLWithDialect(
 			faker,
 			w,
@@ -72,6 +81,7 @@ func init() {
 	sqlCmd.Flags().Float64Var(&sqlNullRate, "null", 0, "fraction of values to set to NULL (0.0-1.0)")
 	sqlCmd.Flags().Float64Var(&sqlCorruptRate, "corrupt", 0, "fraction of non-null values to corrupt (0.0-1.0)")
 	sqlCmd.Flags().Float64Var(&sqlOutlierRate, "outlier", 0, "fraction of non-null values to replace with outliers (0.0-1.0)")
-	sqlCmd.Flags().StringVar(&sqlDialect, "dialect", "standard", "SQL dialect for string escaping (standard or mysql)")
+	sqlCmd.Flags().BoolVar(&sqlDDL, "ddl", false, "prepend a CREATE TABLE statement before the INSERTs")
+	sqlCmd.Flags().StringVar(&sqlDialect, "dialect", "standard", "SQL dialect for escaping and DDL types (standard or mysql)")
 	sqlCmd.Flags().StringVarP(&sqlOutput, "output", "o", "", "write output to file instead of stdout")
 }

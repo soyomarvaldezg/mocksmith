@@ -38,6 +38,7 @@ func resetFlags() {
 	sqlOutlierRate = 0
 	sqlDialect = "standard"
 	sqlOutput = ""
+	sqlDDL = false
 
 	csvSeed = 0
 	csvDuplicateRate = 0
@@ -55,6 +56,8 @@ func resetFlags() {
 
 	tmplOutput = ""
 	tmplOverrides = ""
+	tmplDDL = false
+	tmplDialect = "standard"
 }
 
 func TestRootCmd(t *testing.T) {
@@ -353,4 +356,129 @@ func readFile(t *testing.T, path string) string {
 		t.Fatalf("reading %s: %v", path, err)
 	}
 	return string(data)
+}
+
+func TestSQLWithDDL(t *testing.T) {
+	resetFlags()
+
+	path := t.TempDir() + "/out.sql"
+	sqlSeed = 42
+	sqlOutput = path
+
+	_, err := execute(t, "sql", "users", "2", "id=uuid", "name=firstname", "--ddl")
+	if err != nil {
+		t.Fatalf("sql --ddl: %v", err)
+	}
+
+	content := readFile(t, path)
+	for _, want := range []string{
+		"CREATE TABLE users (",
+		"id TEXT",
+		"name TEXT",
+		"PRIMARY KEY (id)",
+		"INSERT INTO users (id,name) VALUES",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("sql --ddl output missing %q:\n%s", want, content)
+		}
+	}
+	if strings.Index(content, "CREATE TABLE") > strings.Index(content, "INSERT INTO") {
+		t.Errorf("CREATE TABLE should precede INSERT:\n%s", content)
+	}
+}
+
+func TestSQLWithDDLMySQL(t *testing.T) {
+	resetFlags()
+
+	path := t.TempDir() + "/out.sql"
+	sqlSeed = 42
+	sqlOutput = path
+
+	_, err := execute(t, "sql", "users", "2", "id=uuid", "name=firstname", "--ddl", "--dialect", "mysql")
+	if err != nil {
+		t.Fatalf("sql --ddl --dialect mysql: %v", err)
+	}
+
+	content := readFile(t, path)
+	if !strings.Contains(content, "id CHAR(36)") {
+		t.Errorf("mysql DDL should use CHAR(36) for uuid:\n%s", content)
+	}
+}
+
+func TestTemplateWithDDL(t *testing.T) {
+	resetFlags()
+	dir := t.TempDir()
+	tmplOutput = dir
+
+	_, err := execute(t, "template", "ecommerce", "--ddl")
+	if err != nil {
+		t.Fatalf("template ecommerce --ddl: %v", err)
+	}
+
+	schema := readFile(t, dir+"/schema.sql")
+	for _, want := range []string{
+		"CREATE TABLE customers (",
+		"CREATE TABLE products (",
+		"CREATE TABLE orders (",
+		"PRIMARY KEY (id)",
+		"FOREIGN KEY (customer_id) REFERENCES customers(id)",
+		"FOREIGN KEY (product_id) REFERENCES products(id)",
+	} {
+		if !strings.Contains(schema, want) {
+			t.Errorf("schema.sql missing %q:\n%s", want, schema)
+		}
+	}
+	for _, name := range []string{"customers.sql", "products.sql", "orders.sql"} {
+		content := readFile(t, dir+"/"+name)
+		if strings.Contains(content, "CREATE TABLE") {
+			t.Errorf("%s should remain INSERT-only when schema.sql is emitted", name)
+		}
+	}
+}
+
+func TestTemplateWithDDLMySQL(t *testing.T) {
+	resetFlags()
+	dir := t.TempDir()
+	tmplOutput = dir
+
+	_, err := execute(t, "template", "ecommerce", "--ddl", "--dialect", "mysql")
+	if err != nil {
+		t.Fatalf("template ecommerce --ddl --dialect mysql: %v", err)
+	}
+
+	schema := readFile(t, dir+"/schema.sql")
+	for _, want := range []string{"id CHAR(36)", "total DECIMAL(18,2)"} {
+		if !strings.Contains(schema, want) {
+			t.Errorf("mysql schema missing %q:\n%s", want, schema)
+		}
+	}
+}
+
+func TestTemplateInvalidDialect(t *testing.T) {
+	resetFlags()
+	_, err := execute(t, "template", "ecommerce", "--dialect", "oracle")
+	if err == nil {
+		t.Error("expected error for unsupported template SQL dialect")
+	}
+}
+
+func TestTemplateRidehailing(t *testing.T) {
+	resetFlags()
+	dir := t.TempDir()
+	tmplOutput = dir
+
+	_, err := execute(t, "template", "ridehailing")
+	if err != nil {
+		t.Fatalf("template ridehailing: %v", err)
+	}
+
+	for _, f := range []string{"riders.sql", "drivers.sql", "rides.sql", "payments.sql", "ratings.sql"} {
+		content := readFile(t, dir+"/"+f)
+		if len(content) == 0 {
+			t.Errorf("empty file: %s", f)
+		}
+	}
+	if _, err := os.Stat(dir + "/schema.sql"); !os.IsNotExist(err) {
+		t.Errorf("schema.sql should only be emitted with --ddl, stat err = %v", err)
+	}
 }

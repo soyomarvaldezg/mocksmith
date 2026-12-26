@@ -9,20 +9,29 @@ tables:
     columns:
       - name: id
         generator: uuid
+        type: uuid
+        primary_key: true
       - name: first_name
         generator: firstname
+        type: text
       - name: last_name
         generator: lastname
+        type: text
       - name: email
         generator: email
+        type: text
       - name: phone
         generator: phone
+        type: text
       - name: city
         generator: city
+        type: text
       - name: country
         generator: country
+        type: text
       - name: signup_date
-        generator: date
+        generator: "daterange:2023-01-01,2024-12-31"
+        type: date
 
   - name: products
     rows: 50
@@ -30,14 +39,20 @@ tables:
     columns:
       - name: id
         generator: uuid
+        type: uuid
+        primary_key: true
       - name: sku
         generator: "regex:[A-Z]{3}-[0-9]{4}"
+        type: text
       - name: name
         generator: productname
+        type: text
       - name: category
         generator: productcategory
+        type: text
       - name: price
         generator: price
+        type: decimal
 
   - name: orders
     rows: 500
@@ -45,17 +60,26 @@ tables:
     columns:
       - name: id
         generator: uuid
+        type: uuid
+        primary_key: true
       - name: customer_id
         generator: "ref:customers.sql.id"
+        type: uuid
       - name: product_id
         generator: "ref:products.sql.id"
+        type: uuid
       - name: quantity
         generator: "number:1,10"
+        type: integer
       - name: price
         generator: price
+        type: decimal
       - name: total
         generator: "calc:quantity*price"
+        type: decimal
       - name: status
         generator: "weighted:placed:1,shipped:1,delivered:1,cancelled:1,returned:1"
+        type: text
       - name: created_at
-        generator: date
+        generator: "daterange:2024-01-01,2024-12-31"
+        type: date

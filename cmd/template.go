@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 
+	"github.com/soyomarvaldezg/mocksmith/internal/render"
 	"github.com/soyomarvaldezg/mocksmith/internal/template"
 	"github.com/spf13/cobra"
 )
@@ -17,9 +18,14 @@ var weblogsTemplate []byte
 //go:embed templates/iot.yaml
 var iotTemplate []byte
 
+//go:embed templates/ridehailing.yaml
+var ridehailingTemplate []byte
+
 var (
 	tmplOutput    string
 	tmplOverrides string
+	tmplDDL       bool
+	tmplDialect   string
 )
 
 var templateCmd = &cobra.Command{
@@ -28,13 +34,15 @@ var templateCmd = &cobra.Command{
 	Long: `Generate a multi-table dataset from a predefined template.
 
 Built-in templates:
-  ecommerce  Customers, products, orders with foreign keys
-  weblogs    Web server access logs and API errors
-  iot        Devices, sensor readings, alerts
+  ecommerce    Customers, products, orders with foreign keys
+  weblogs      Web server access logs and API errors
+  iot          Devices, sensor readings, alerts
+  ridehailing  Riders, drivers, rides, payments, ratings with foreign keys
 
 Usage:
   mocksmith template ecommerce
   mocksmith template ecommerce --output ./data/
+  mocksmith template ecommerce --ddl --output ./data/
   mocksmith template ecommerce --rows customers:1000,orders:5000`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -48,8 +56,10 @@ Usage:
 			data = weblogsTemplate
 		case "iot":
 			data = iotTemplate
+		case "ridehailing":
+			data = ridehailingTemplate
 		default:
-			return fmt.Errorf("unknown template %q. Available: ecommerce, weblogs, iot", name)
+			return fmt.Errorf("unknown template %q. Available: ecommerce, weblogs, iot, ridehailing", name)
 		}
 
 		tmpl, err := template.ParseData(data)
@@ -59,11 +69,18 @@ Usage:
 
 		fmt.Fprintf(cmd.ErrOrStderr(), "▶ Generating %s: %s\n\n", tmpl.Name, tmpl.Description)
 
+		dialect, err := render.ParseSQLDialect(tmplDialect)
+		if err != nil {
+			return err
+		}
+
 		overrides := template.ParseOverrides(tmplOverrides)
 
 		return tmpl.Generate(template.GenerateOptions{
 			OutputDir: tmplOutput,
 			Overrides: overrides,
+			DDL:       tmplDDL,
+			Dialect:   dialect,
 		})
 	},
 }
@@ -72,4 +89,6 @@ func init() {
 	rootCmd.AddCommand(templateCmd)
 	templateCmd.Flags().StringVarP(&tmplOutput, "output", "o", "", "output directory for generated files")
 	templateCmd.Flags().StringVar(&tmplOverrides, "rows", "", "override row counts (format: table:N,table:N)")
+	templateCmd.Flags().BoolVar(&tmplDDL, "ddl", false, "also emit schema.sql with CREATE TABLE statements for SQL tables")
+	templateCmd.Flags().StringVar(&tmplDialect, "dialect", "standard", "SQL dialect for escaping and DDL types (standard or mysql)")
 }

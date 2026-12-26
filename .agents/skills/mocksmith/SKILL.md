@@ -6,7 +6,6 @@ description: >
   flags. Use when the user asks to generate test/mock/fake data, seed a database,
   build ETL input, or mentions mocksmith.
 user-invocable: true
-disable-model-invocation: true
 ---
 
 # Mocksmith
@@ -58,10 +57,12 @@ file; without it, output streams to stdout.
 
 ## Rules that prevent the usual mistakes
 
-1. **Categoricals use `weighted:`, never `randomstring:`.** Through the template
-   engine `randomstring:a,b,c` returns a constant. Use
-   `status=weighted:placed:1,shipped:1,cancelled:1`. Weights are integers; a
-   zero-weight item is excluded.
+1. **Categoricals use `enum:` or `weighted:`, never `randomstring:`.** Through the
+   template engine `randomstring:a,b,c` returns a constant. Plain `enum:` items
+   are uniform (`status=enum:placed,shipped,cancelled`); `value:weight` items use
+   relative integer weights (`enum:placed:1,shipped:3` or
+   `weighted:placed:1,shipped:3`), and zero-weight items are excluded. Values
+   containing a colon followed by an integer are interpreted as weighted items.
 2. **`--rows` matches exact table names.** `template ecommerce --rows orders:8`
    only changes the table literally named `orders`. An unknown name is an error
    listing the valid tables — it is not silently ignored.
@@ -79,20 +80,37 @@ file; without it, output streams to stdout.
    and you cannot carve a deterministic subset from it.
 8. **Nested JSON:** dot notation nests (`address.city=city`); `orders[].id=uuid`
    builds arrays (1–5 items). JSONL auto-detects flat vs nested.
-9. **Derived columns use `calc:` for intra-row arithmetic.**
-   `total=calc:quantity*price` computes one `+ - * /` operation between two numeric
-   columns in the same row. Constraints: both operands must be plain column names
-   that appear **earlier** in the column list; values must be numeric; division by
-   zero is an error. It is a single operation, not an expression language. Quality
-   flags (`--null`, `--corrupt`, …) are applied per column *after* the calc, so they
-   can intentionally break the relationship — that is the point of defect injection.
-   `calc:` cannot reference another table (see `ref:` limits in rule 7).
+9. **Derived columns use `calc:` and `copy:`.** `total=calc:quantity*price`
+   computes one `+ - * /` operation; operands may be earlier columns or numeric
+   constants/percentages (`calc:price*0.15`, `calc:price*15%`). Wrap the expression
+   in `round(expr,n)` (precision 0–6) for money precision. `copy:order_id` copies
+   an earlier column 1:1 for intra-row references. Referenced columns must appear
+   **earlier** in the column list; numeric operands must parse; division by zero
+   is an error; this is one operation, not an expression language. Quality flags
+   (`--null`, `--corrupt`, …) degrade source columns first, then derived columns
+   are recalculated from the degraded row (or become NULL when a source is NULL or
+   non-numeric). Derived columns are not rolled independently, so relations stay
+   coherent instead of keeping stale pre-degradation values. `calc:` cannot
+   reference another table (see `ref:` limits in rule 7).
+10. **DDL is opt-in.** `mocksmith sql ... --ddl` prepends `CREATE TABLE` before
+    the INSERTs; `template ... --ddl` writes a separate `schema.sql` so data files
+    stay INSERT-only. Types come from template YAML `type:` then best-effort
+    inference; a column named `id` is the default primary key unless
+    `primary_key: true` is set; `ref:` generators become `FOREIGN KEY` constraints.
+    `--dialect mysql` selects MySQL escaping and DDL types (`uuid` → `CHAR(36)`,
+    `integer` → `INT`).
+11. **Bound dates and floats.** Use `daterange:2024-01-01,2024-12-31` (optional
+    third output-format argument) instead of bare `date`, which scatters values
+    across centuries. Use `float64range:min,max` for bounded floats —
+    `float64:min,max` ignores its bounds and emits an unbounded random float.
 
 ## Templates
 
 ```bash
 mocksmith template ecommerce -o ./data/
 mocksmith template ecommerce --rows customers:10000,orders:50000 -o ./data/
+mocksmith template ridehailing -o ./data/
+mocksmith template ridehailing --ddl -o ./data/   # also writes schema.sql
 ```
 
 | Template | Tables (rows) | Formats |
@@ -100,13 +118,19 @@ mocksmith template ecommerce --rows customers:10000,orders:50000 -o ./data/
 | `ecommerce` | customers (100), products (50), orders (500) | SQL |
 | `weblogs` | access_logs (1000), api_errors (50) | CSV + JSONL |
 | `iot` | devices (20), sensor_readings (5000), alerts (30) | SQL + CSV + JSONL |
+| `ridehailing` | riders (100), drivers (50), rides (500), payments (500), ratings (300) | SQL |
 
 `ecommerce` orders carry `quantity`, `price`, and `total=calc:quantity*price`, so
 order revenue is reconcilable against the seeded source. (The order's `price` is
 its own unit price, not looked up from `products` — cross-table correlation is out
-of scope.) Likewise in `iot`, `device_type` lives on `devices` while `value`/`unit`
-are generated independently on `sensor_readings`, so the unit is not matched to the
-device type — the same cross-table/conditional limit.
+of scope.) `ridehailing` rides carry `base_fare`, `surge_multiplier`,
+`amount=calc:round(base_fare*surge_multiplier,2)`, and
+`commission=calc:round(amount*15%,2)` with enum statuses, bounded timestamps, and
+FK references into riders/drivers. Likewise in `iot`, `device_type` lives on
+`devices` while `value`/`unit` are generated independently on `sensor_readings`,
+so the unit is not matched to the device type — the same cross-table/conditional
+limit. Built-in templates use bounded date ranges; SQL templates carry `type:` /
+`primary_key:` metadata for `--ddl`.
 
 In templates, `ref:` paths resolve relative to `--output`; on the CLI they are
 CWD-relative. Adding a template requires a YAML file **plus** a `//go:embed` var
@@ -114,8 +138,9 @@ and a `switch` case in `cmd/template.go` — it is not auto-discovered.
 
 ## What it does NOT simulate (and how to approximate)
 
-- **Schema drift:** run twice with different column sets and treat each file as a
-  batch. There is no DDL; you apply the schema change at load time.
+- **Schema evolution / drift:** DDL is available (`sql --ddl` or template
+  `schema.sql`), but there are no migrations or cross-run schema drift. Run two
+  batches with different columns and apply migrations yourself.
 - **Late / out-of-order data:** rows already arrive unordered (random timestamps).
   True lateness vs a watermark needs correlated `event_time`/`ingest_time`, which
   independent columns cannot express.

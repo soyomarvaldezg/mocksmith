@@ -5,11 +5,15 @@ import (
 	"strings"
 )
 
+// Column describes one output field: its name, value generator, optional
+// logical DDL type override, primary-key flag, and JSON path metadata.
 type Column struct {
-	Name      string
-	Generator string
-	Path      []string // dotted path: "address.city" → ["address", "city"]
-	ArrayKey  string   // non-empty if this column belongs to an array (e.g. "orders")
+	Name       string
+	Generator  string
+	Type       string   // optional logical DDL type override (uuid, text, integer, ...)
+	PrimaryKey bool     // include this column in the DDL PRIMARY KEY clause
+	Path       []string // dotted path: "address.city" → ["address", "city"]
+	ArrayKey   string   // non-empty if this column belongs to an array (e.g. "orders")
 }
 
 func ParseColumns(args []string) ([]Column, error) {
